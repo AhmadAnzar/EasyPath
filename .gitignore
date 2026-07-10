@@ -1,5 +1,4 @@
-# Ignore frontend project since we are pushing backend only
-frontend/
+# Allow tracking frontend project
 
 # Ignore local environment keys
 backend/.env
