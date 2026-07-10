@@ -1,0 +1,15 @@
+# Virtual Environment
+venv/
+.venv/
+
+# Environment configuration
+.env
+
+# Python caches and compiled files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local IDE configuration
+.vscode/
+.idea/

@@ -1,0 +1,17 @@
+# Ignore frontend project since we are pushing backend only
+frontend/
+
+# Ignore local environment keys
+backend/.env
+
+# Ignore backend virtual environments
+backend/venv/
+backend/.venv/
+
+# Ignore Python cache files
+backend/__pycache__/
+backend/**/*.py[cod]
+
+# IDE settings
+.vscode/
+.idea/
