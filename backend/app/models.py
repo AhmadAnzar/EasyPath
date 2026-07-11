@@ -22,3 +22,7 @@ class OptimizeResponse(BaseModel):
     total_distance_meters: float
     total_duration_seconds: float
     steps: List[RouteStep]
+
+class DualOptimizeResponse(BaseModel):
+    fastest: OptimizeResponse
+    shortest: OptimizeResponse

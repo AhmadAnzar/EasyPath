@@ -60,7 +60,9 @@ interface MapViewProps {
   locations: Location[];
   onUpdateLocation: (index: number, lat: number, lng: number) => void;
   polyline?: string;
+  altPolyline?: string;
   adjustingLocation: Location | null;
+  adjustingIndex: number | null;
   onUpdateAdjustingLocation: (lat: number, lng: number) => void;
 }
 
@@ -68,7 +70,9 @@ export const MapView: React.FC<MapViewProps> = ({
   locations,
   onUpdateLocation,
   polyline,
+  altPolyline,
   adjustingLocation,
+  adjustingIndex,
   onUpdateAdjustingLocation,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -107,6 +111,9 @@ export const MapView: React.FC<MapViewProps> = ({
 
     // Add existing finalized location markers
     locations.forEach((loc, index) => {
+      // If we are currently adjusting this specific index, skip rendering its static marker
+      if (adjustingIndex === index) return;
+
       // Determine marker badge color (White for start, Black for end, Gray for intermediate)
       let color = "#3f3f46"; // Zinc-700 (intermediate)
       let textColor = "#ffffff";
@@ -255,29 +262,77 @@ export const MapView: React.FC<MapViewProps> = ({
       }
     }
     prevCountRef.current = locations.length;
-  }, [locations, onUpdateLocation, adjustingLocation, onUpdateAdjustingLocation]);
+  }, [locations, onUpdateLocation, adjustingLocation, adjustingIndex, onUpdateAdjustingLocation]);
 
-  // Update Route Polyline
+  // Update Route Polyline (Both Active and Alternative)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     const sourceId = "route-source";
     const layerId = "route-layer";
+    const altSourceId = "alt-route-source";
+    const altLayerId = "alt-route-layer";
 
     const updateMapLine = () => {
-      // Decode polyline or draw straight lines connecting markers as a fallback
       let coordinates: [number, number][] = [];
-      // Only show route map if we are not currently adjusting a pin
+      let altCoordinates: [number, number][] = [];
+
+      // Only show route maps if we are not currently adjusting a pin
       if (!adjustingLocation) {
         if (polyline) {
           coordinates = decodePolyline(polyline);
         } else if (locations.length >= 2) {
-          // Fallback: draw straight lines between consecutive locations
           coordinates = locations.map((loc) => [loc.longitude, loc.latitude]);
+        }
+
+        if (altPolyline) {
+          altCoordinates = decodePolyline(altPolyline);
         }
       }
 
+      // 1. Draw Alternative Route (dashed silver)
+      if (map.getSource(altSourceId)) {
+        const source = map.getSource(altSourceId) as maplibregl.GeoJSONSource;
+        source.setData({
+          type: "Feature",
+          properties: {},
+          geometry: {
+            type: "LineString",
+            coordinates: altCoordinates,
+          },
+        });
+      } else if (altCoordinates.length > 0) {
+        map.addSource(altSourceId, {
+          type: "geojson",
+          data: {
+            type: "Feature",
+            properties: {},
+            geometry: {
+              type: "LineString",
+              coordinates: altCoordinates,
+            },
+          },
+        });
+
+        map.addLayer({
+          id: altLayerId,
+          type: "line",
+          source: altSourceId,
+          layout: {
+            "line-join": "round",
+            "line-cap": "round",
+          },
+          paint: {
+            "line-color": "#52525b", // Zinc 600 dashed alternative route
+            "line-width": 4,
+            "line-dasharray": [3, 3],
+            "line-opacity": 0.65,
+          },
+        });
+      }
+
+      // 2. Draw Active Route (orange)
       if (map.getSource(sourceId)) {
         const source = map.getSource(sourceId) as maplibregl.GeoJSONSource;
         source.setData({
@@ -310,8 +365,8 @@ export const MapView: React.FC<MapViewProps> = ({
             "line-cap": "round",
           },
           paint: {
-            "line-color": "#f59e0b", // Beautiful brand orange route line
-            "line-width": 5,
+            "line-color": "#f59e0b", // Brand orange
+            "line-width": 5.5,
             "line-opacity": 0.9,
           },
         });
@@ -333,7 +388,7 @@ export const MapView: React.FC<MapViewProps> = ({
         map.fitBounds(bounds, { padding: 80 });
       }
     }
-  }, [polyline, locations, adjustingLocation]);
+  }, [polyline, altPolyline, locations, adjustingLocation]);
 
   return (
     <div className="w-full h-full relative">

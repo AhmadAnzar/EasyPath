@@ -43,18 +43,29 @@ interface UsageStats {
   ola_api_key_configured: boolean;
 }
 
+interface DualOptimizeResponse {
+  fastest: OptimizeResponse;
+  shortest: OptimizeResponse;
+}
+
 export default function App() {
   const [locations, setLocations] = useState<Location[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [suggestions, setSuggestions] = useState<any[]>([]);
   const [isLoadingSuggestions, setIsLoadingSuggestions] = useState(false);
   const [isOptimizing, setIsOptimizing] = useState(false);
-  const [optimizedData, setOptimizedData] = useState<OptimizeResponse | null>(null);
+  const [optimizedData, setOptimizedData] = useState<DualOptimizeResponse | null>(null);
+  const [activeRouteTab, setActiveRouteTab] = useState<"fastest" | "shortest">("fastest");
   const [isBottomSheetExpanded, setIsBottomSheetExpanded] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [usageStats, setUsageStats] = useState<UsageStats | null>(null);
   const [isUsagePanelExpanded, setIsUsagePanelExpanded] = useState(false);
   const [adjustingLocation, setAdjustingLocation] = useState<Location | null>(null);
+  const [adjustingIndex, setAdjustingIndex] = useState<number | null>(null);
+  const [isLocating, setIsLocating] = useState(false);
+  const [editingStopIndex, setEditingStopIndex] = useState<number | null>(null);
+  const [editingStopName, setEditingStopName] = useState("");
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   
   const backendUrl = "http://localhost:8000";
 
@@ -113,6 +124,7 @@ export default function App() {
       };
       
       setAdjustingLocation(newLoc);
+      setAdjustingIndex(null); // Adding a new location
       setSearchQuery("");
       setSuggestions([]);
       setOptimizedData(null); // Reset optimization results
@@ -122,8 +134,19 @@ export default function App() {
 
   const handleConfirmAdjustedLocation = () => {
     if (adjustingLocation) {
-      setLocations([...locations, adjustingLocation]);
+      if (adjustingIndex !== null) {
+        // Updating an existing location
+        setLocations(prev => {
+          const updated = [...prev];
+          updated[adjustingIndex] = adjustingLocation;
+          return updated;
+        });
+      } else {
+        // Appending a new location
+        setLocations([...locations, adjustingLocation]);
+      }
       setAdjustingLocation(null);
+      setAdjustingIndex(null);
       setTimeout(fetchUsageStats, 200);
     }
   };
@@ -136,6 +159,62 @@ export default function App() {
         longitude: lng,
       } : null);
     }
+  };
+
+  const handleUseCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      setError("Geolocation is not supported by your browser.");
+      return;
+    }
+
+    setIsLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const { latitude, longitude } = position.coords;
+        const newLoc: Location = {
+          id: `current-loc-${Date.now()}`,
+          name: "My Current Location",
+          latitude,
+          longitude,
+        };
+        setAdjustingLocation(newLoc);
+        setAdjustingIndex(null);
+        setIsLocating(false);
+        setError(null);
+      },
+      (err) => {
+        console.error("Geolocation error:", err);
+        setError("Unable to retrieve your location. Make sure location permissions are enabled.");
+        setIsLocating(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const handleSaveStopName = (index: number) => {
+    if (editingStopName.trim()) {
+      setLocations(prev => {
+        const updated = [...prev];
+        updated[index] = {
+          ...updated[index],
+          name: editingStopName.trim()
+        };
+        return updated;
+      });
+    }
+    setEditingStopIndex(null);
+  };
+
+  const handleStartReadjust = (index: number) => {
+    setAdjustingLocation(locations[index]);
+    setAdjustingIndex(index);
+    setOptimizedData(null);
+  };
+
+  const handleClearAll = () => {
+    setLocations([]);
+    setOptimizedData(null);
+    setError(null);
   };
 
   const handleRemoveLocation = (index: number) => {
@@ -180,10 +259,10 @@ export default function App() {
         throw new Error(errDetail.detail || "Failed to optimize route.");
       }
 
-      const data = await response.json();
+      const data = await response.json() as DualOptimizeResponse;
       setOptimizedData(data);
-      // Re-order the local locations state to match the optimized sequence
-      setLocations(data.optimized_locations);
+      // Re-order the local locations state to match the active route tab sequence
+      setLocations(data[activeRouteTab].optimized_locations);
       fetchUsageStats();
       
       // Collapse the bottom sheet on mobile to immediately show the optimized path
@@ -194,6 +273,13 @@ export default function App() {
       setIsOptimizing(false);
     }
   };
+
+  // Keep sidebar stops order in sync with the selected route tab (Fastest vs Shortest)
+  useEffect(() => {
+    if (optimizedData) {
+      setLocations(optimizedData[activeRouteTab].optimized_locations);
+    }
+  }, [activeRouteTab, optimizedData]);
 
   const formatDistance = (meters: number) => {
     return `${(meters / 1000).toFixed(2)} km`;
@@ -307,18 +393,34 @@ export default function App() {
             <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-2">
               Add Destinations (2-10)
             </label>
-            <div className="relative">
-              <input
-                type="text"
-                placeholder="Search location in Bengaluru..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-zinc-900 border border-zinc-800 rounded-xl py-3 pl-10 pr-4 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-white focus:ring-1 focus:ring-white transition"
-              />
-              <Search className="absolute left-3.5 top-3.5 w-4 h-4 text-zinc-500" />
-              {isLoadingSuggestions && (
-                <Loader2 className="absolute right-3.5 top-3.5 w-4 h-4 text-white animate-spin" />
-              )}
+            <div className="relative flex gap-2">
+              <div className="relative flex-1">
+                <input
+                  type="text"
+                  placeholder="Search location in Bengaluru..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full bg-zinc-900 border border-zinc-800 rounded-xl py-3 pl-10 pr-4 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-white focus:ring-1 focus:ring-white transition"
+                />
+                <Search className="absolute left-3.5 top-3.5 w-4 h-4 text-zinc-550" />
+                {isLoadingSuggestions && (
+                  <Loader2 className="absolute right-3.5 top-3.5 w-4 h-4 text-white animate-spin" />
+                )}
+              </div>
+              <button
+                onClick={handleUseCurrentLocation}
+                disabled={isLocating}
+                title="Use current location"
+                className="bg-zinc-900 border border-zinc-800 hover:bg-zinc-800 p-3.5 rounded-xl transition text-white flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0"
+              >
+                {isLocating ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-white" />
+                ) : (
+                  <svg className="w-4 h-4 fill-current text-zinc-300" viewBox="0 0 24 24">
+                    <path d="M12 8c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm8.94 3c-.46-4.17-3.77-7.48-7.94-7.94V1h-2v2.06C6.83 3.52 3.52 6.83 3.06 11H1v2h2.06c.46 4.17 3.77 7.48 7.94 7.94V23h2v-2.06c4.17-.46 7.48-3.77 7.94-7.94H23v-2h-2.06zM12 19c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z"/>
+                  </svg>
+                )}
+              </button>
             </div>
 
             {/* Suggestions Overlay */}
@@ -340,9 +442,19 @@ export default function App() {
 
           {/* Destinations List */}
           <div className="flex-1 overflow-y-auto">
-            <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">
-              Route Stops
-            </h2>
+            <div className="flex justify-between items-center mb-3">
+              <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                Route Stops
+              </h2>
+              {locations.length > 0 && (
+                <button
+                  onClick={handleClearAll}
+                  className="text-[10px] uppercase font-bold text-zinc-400 hover:text-white transition"
+                >
+                  Clear All
+                </button>
+              )}
+            </div>
             {locations.length === 0 ? (
               <div className="border-2 border-dashed border-white/5 rounded-2xl p-6 text-center text-slate-400 text-sm">
                 No stops added yet. Use the search box above to start building your route.
@@ -352,7 +464,29 @@ export default function App() {
                 {locations.map((loc, idx) => (
                   <div
                     key={loc.id || idx}
-                    className="flex items-center gap-3 bg-zinc-900 border border-zinc-800 rounded-xl p-3 shadow-sm hover:border-zinc-700 transition group"
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggedIndex(idx);
+                      e.dataTransfer.effectAllowed = "move";
+                    }}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedIndex !== null && draggedIndex !== idx) {
+                        setLocations(prev => {
+                          const updated = [...prev];
+                          const [removed] = updated.splice(draggedIndex, 1);
+                          updated.splice(idx, 0, removed);
+                          return updated;
+                        });
+                        setOptimizedData(null);
+                      }
+                      setDraggedIndex(null);
+                    }}
+                    onDragEnd={() => setDraggedIndex(null)}
+                    className={`flex items-center gap-3 bg-zinc-900 border border-zinc-800 rounded-xl p-3 shadow-sm hover:border-zinc-700 transition group cursor-grab ${
+                      draggedIndex === idx ? "opacity-40" : ""
+                    }`}
                   >
                     <div className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0" style={{
                       backgroundColor: idx === 0 ? "#ffffff" : idx === locations.length - 1 ? "#000000" : "#3f3f46",
@@ -361,14 +495,49 @@ export default function App() {
                     }}>
                       {idx + 1}
                     </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-white truncate">{loc.name}</p>
-                      <p className="text-[10px] text-slate-400">
-                        {idx === 0 ? "Start Point" : idx === locations.length - 1 ? "End Point" : "Stop"}
-                      </p>
-                    </div>
+                    {editingStopIndex === idx ? (
+                      <div className="flex-1 min-w-0" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="text"
+                          value={editingStopName}
+                          onChange={(e) => setEditingStopName(e.target.value)}
+                          onBlur={() => handleSaveStopName(idx)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") handleSaveStopName(idx);
+                            if (e.key === "Escape") setEditingStopIndex(null);
+                          }}
+                          autoFocus
+                          className="bg-zinc-800 border border-zinc-700 text-xs rounded px-2 py-1 text-white w-full focus:outline-none focus:border-white"
+                        />
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex-1 min-w-0 cursor-pointer" onClick={() => handleStartReadjust(idx)} title="Click to readjust stop pin">
+                          <p className="text-sm font-medium text-white truncate hover:underline">{loc.name}</p>
+                          <p className="text-[10px] text-slate-400">
+                            {idx === 0 ? "Start Point" : idx === locations.length - 1 ? "End Point" : "Stop"}
+                          </p>
+                        </div>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingStopIndex(idx);
+                            setEditingStopName(loc.name);
+                          }}
+                          className="text-zinc-555 hover:text-white transition opacity-0 group-hover:opacity-100 mr-1"
+                          title="Rename stop"
+                        >
+                          <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
+                            <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/>
+                          </svg>
+                        </button>
+                      </>
+                    )}
                     <button
-                      onClick={() => handleRemoveLocation(idx)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRemoveLocation(idx);
+                      }}
                       className="text-slate-400 hover:text-red-400 transition"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -411,30 +580,57 @@ export default function App() {
         {/* Route Summary */}
         {optimizedData && (
           <div className="p-6 border-t border-zinc-850 bg-zinc-950">
-            <h3 className="text-xs font-semibold text-white uppercase tracking-wider mb-4 flex items-center gap-1.5">
-              <CheckCircle className="w-4 h-4 text-white" />
-              Optimized Result
-            </h3>
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-1.5">
+                <CheckCircle className="w-4 h-4 text-white" />
+                Optimized Result
+              </h3>
+            </div>
+
+            {/* Route Comparison Tabs */}
+            <div className="flex bg-zinc-900 p-1 rounded-xl border border-zinc-800 mb-4 select-none">
+              <button
+                onClick={() => setActiveRouteTab("fastest")}
+                className={`flex-1 text-center py-2 text-xs font-bold rounded-lg transition ${
+                  activeRouteTab === "fastest"
+                    ? "bg-white text-black shadow-sm"
+                    : "text-zinc-400 hover:text-white"
+                }`}
+              >
+                💨 Fastest
+              </button>
+              <button
+                onClick={() => setActiveRouteTab("shortest")}
+                className={`flex-1 text-center py-2 text-xs font-bold rounded-lg transition ${
+                  activeRouteTab === "shortest"
+                    ? "bg-white text-black shadow-sm"
+                    : "text-zinc-400 hover:text-white"
+                }`}
+              >
+                📏 Shortest
+              </button>
+            </div>
+
             <div className="grid grid-cols-2 gap-4 mb-4">
               <div className="bg-zinc-900 p-3 rounded-xl border border-zinc-800">
                 <p className="text-[10px] text-zinc-550 uppercase">Total Time</p>
                 <p className="text-base font-bold text-white mt-1 flex items-center gap-1.5">
                   <Clock className="w-4 h-4 text-white" />
-                  {formatDuration(optimizedData.total_duration_seconds)}
+                  {formatDuration(optimizedData[activeRouteTab].total_duration_seconds)}
                 </p>
               </div>
               <div className="bg-zinc-900 p-3 rounded-xl border border-zinc-800">
                 <p className="text-[10px] text-zinc-550 uppercase">Total Distance</p>
                 <p className="text-base font-bold text-white mt-1 flex items-center gap-1.5">
                   <Navigation className="w-4 h-4 text-white" />
-                  {formatDistance(optimizedData.total_distance_meters)}
+                  {formatDistance(optimizedData[activeRouteTab].total_distance_meters)}
                 </p>
               </div>
             </div>
             
             {/* Steps list */}
             <div className="max-h-48 overflow-y-auto flex flex-col gap-3">
-              {optimizedData.steps.map((step, idx) => (
+              {optimizedData[activeRouteTab].steps.map((step, idx) => (
                 <div key={idx} className="flex gap-3 text-xs">
                   <div className="w-1.5 bg-zinc-800 relative flex items-center justify-center flex-shrink-0">
                     <div className="w-1.5 h-1.5 rounded-full bg-white absolute top-0" />
@@ -459,8 +655,10 @@ export default function App() {
         <MapView
           locations={locations}
           onUpdateLocation={handleUpdateLocation}
-          polyline={optimizedData?.polyline}
+          polyline={optimizedData?.[activeRouteTab]?.polyline}
+          altPolyline={optimizedData?.[activeRouteTab === "fastest" ? "shortest" : "fastest"]?.polyline}
           adjustingLocation={adjustingLocation}
+          adjustingIndex={adjustingIndex}
           onUpdateAdjustingLocation={handleUpdateAdjustingLocation}
         />
 
@@ -471,7 +669,9 @@ export default function App() {
                 <MapPin className="w-5 h-5 text-white" />
               </div>
               <div className="text-left flex-1 min-w-0">
-                <h4 className="text-xs font-bold uppercase text-zinc-400 tracking-wider">Adjust Stop Location</h4>
+                <h4 className="text-xs font-bold uppercase text-zinc-400 tracking-wider">
+                  {adjustingIndex !== null ? "Readjust Stop Location" : "Adjust Stop Location"}
+                </h4>
                 <p className="text-sm text-white font-medium truncate mt-0.5">{adjustingLocation.name}</p>
                 <p className="text-[11px] text-zinc-500 mt-1">
                   Drag the amber pin 📍 to the exact spot on the map, then click Confirm.
@@ -510,23 +710,38 @@ export default function App() {
             {isBottomSheetExpanded ? "Tap to Hide Controls" : "Tap to Show Controls"}
           </span>
         </button>
-
         {isBottomSheetExpanded && (
           <div className="flex-1 overflow-y-auto px-5 pb-6 flex flex-col gap-4">
             {/* Search Input */}
             <div className="relative">
-              <div className="relative">
-                <input
-                  type="text"
-                  placeholder="Search location..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full bg-zinc-900 border border-zinc-800 rounded-xl py-3 pl-10 pr-4 text-sm text-white focus:outline-none"
-                />
-                <Search className="absolute left-3.5 top-3.5 w-4 h-4 text-zinc-550" />
-                {isLoadingSuggestions && (
-                  <Loader2 className="absolute right-3.5 top-3.5 w-4 h-4 text-white animate-spin" />
-                )}
+              <div className="relative flex gap-2">
+                <div className="relative flex-1">
+                  <input
+                    type="text"
+                    placeholder="Search location..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full bg-zinc-900 border border-zinc-800 rounded-xl py-3 pl-10 pr-4 text-sm text-white focus:outline-none"
+                  />
+                  <Search className="absolute left-3.5 top-3.5 w-4 h-4 text-zinc-550" />
+                  {isLoadingSuggestions && (
+                    <Loader2 className="absolute right-3.5 top-3.5 w-4 h-4 text-white animate-spin" />
+                  )}
+                </div>
+                <button
+                  onClick={handleUseCurrentLocation}
+                  disabled={isLocating}
+                  title="Use current location"
+                  className="bg-zinc-900 border border-zinc-800 hover:bg-zinc-800 p-3 rounded-xl transition text-white flex items-center justify-center disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0"
+                >
+                  {isLocating ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
+                  ) : (
+                    <svg className="w-3.5 h-3.5 fill-current text-zinc-300" viewBox="0 0 24 24">
+                      <path d="M12 8c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm8.94 3c-.46-4.17-3.77-7.48-7.94-7.94V1h-2v2.06C6.83 3.52 3.52 6.83 3.06 11H1v2h2.06c.46 4.17 3.77 7.48 7.94 7.94V23h2v-2.06c4.17-.46 7.48-3.77 7.94-7.94H23v-2h-2.06zM12 19c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z"/>
+                    </svg>
+                  )}
+                </button>
               </div>
               {suggestions.length > 0 && (
                 <div className="absolute left-0 right-0 mt-2 bg-zinc-900 border border-zinc-800 rounded-xl shadow-2xl overflow-hidden z-50 max-h-48 overflow-y-auto">
@@ -549,16 +764,26 @@ export default function App() {
               <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
                 Stops ({locations.length})
               </span>
-              {locations.length >= 2 && (
-                <button
-                  onClick={handleOptimize}
-                  disabled={isOptimizing}
-                  className="bg-white hover:bg-zinc-200 text-black px-4 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5"
-                >
-                  {isOptimizing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Route className="w-3.5 h-3.5" />}
-                  Optimize
-                </button>
-              )}
+              <div className="flex items-center gap-3">
+                {locations.length > 0 && (
+                  <button
+                    onClick={handleClearAll}
+                    className="text-[10px] uppercase font-bold text-zinc-400 hover:text-white transition"
+                  >
+                    Clear All
+                  </button>
+                )}
+                {locations.length >= 2 && (
+                  <button
+                    onClick={handleOptimize}
+                    disabled={isOptimizing}
+                    className="bg-white hover:bg-zinc-200 text-black px-4 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    {isOptimizing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Route className="w-3.5 h-3.5" />}
+                    Optimize
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Error Message */}
@@ -573,7 +798,29 @@ export default function App() {
               {locations.map((loc, idx) => (
                 <div
                   key={loc.id || idx}
-                  className="flex items-center gap-3 bg-zinc-900 border border-zinc-800 rounded-xl p-2.5"
+                  draggable
+                  onDragStart={(e) => {
+                    setDraggedIndex(idx);
+                    e.dataTransfer.effectAllowed = "move";
+                  }}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (draggedIndex !== null && draggedIndex !== idx) {
+                      setLocations(prev => {
+                        const updated = [...prev];
+                        const [removed] = updated.splice(draggedIndex, 1);
+                        updated.splice(idx, 0, removed);
+                        return updated;
+                      });
+                      setOptimizedData(null);
+                    }
+                    setDraggedIndex(null);
+                  }}
+                  onDragEnd={() => setDraggedIndex(null)}
+                  className={`flex items-center gap-3 bg-zinc-900 border border-zinc-800 rounded-xl p-2.5 cursor-grab ${
+                    draggedIndex === idx ? "opacity-40" : ""
+                  }`}
                 >
                   <div className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold flex-shrink-0" style={{
                     backgroundColor: idx === 0 ? "#ffffff" : idx === locations.length - 1 ? "#000000" : "#3f3f46",
@@ -582,25 +829,89 @@ export default function App() {
                   }}>
                     {idx + 1}
                   </div>
-                  <span className="text-xs flex-1 truncate">{loc.name}</span>
-                  <button onClick={() => handleRemoveLocation(idx)} className="text-zinc-400 hover:text-red-400">
+                  {editingStopIndex === idx ? (
+                    <div className="flex-1 min-w-0" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="text"
+                        value={editingStopName}
+                        onChange={(e) => setEditingStopName(e.target.value)}
+                        onBlur={() => handleSaveStopName(idx)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleSaveStopName(idx);
+                          if (e.key === "Escape") setEditingStopIndex(null);
+                        }}
+                        autoFocus
+                        className="bg-zinc-850 border border-zinc-700 text-xs rounded px-1.5 py-0.5 text-white w-full focus:outline-none focus:border-white"
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <span className="text-xs flex-1 truncate cursor-pointer hover:underline" onClick={() => handleStartReadjust(idx)}>
+                        {loc.name}
+                      </span>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingStopIndex(idx);
+                          setEditingStopName(loc.name);
+                        }}
+                        className="text-zinc-500 hover:text-white transition mr-1"
+                        title="Rename stop"
+                      >
+                        <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
+                          <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/>
+                        </svg>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveLocation(idx);
+                    }}
+                    className="text-zinc-400 hover:text-red-400"
+                  >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}
             </div>
 
-            {/* Route Stats */}
+            {/* Route Stats & Comparison on Mobile */}
             {optimizedData && (
               <div className="border-t border-zinc-850 pt-4 mt-2">
+                {/* Mobile Route Tabs */}
+                <div className="flex bg-zinc-900 p-1 rounded-xl border border-zinc-800 mb-3 select-none">
+                  <button
+                    onClick={() => setActiveRouteTab("fastest")}
+                    className={`flex-1 text-center py-1.5 text-[11px] font-bold rounded-lg transition ${
+                      activeRouteTab === "fastest"
+                        ? "bg-white text-black shadow-sm"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    💨 Fastest
+                  </button>
+                  <button
+                    onClick={() => setActiveRouteTab("shortest")}
+                    className={`flex-1 text-center py-1.5 text-[11px] font-bold rounded-lg transition ${
+                      activeRouteTab === "shortest"
+                        ? "bg-white text-black shadow-sm"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    📏 Shortest
+                  </button>
+                </div>
+
                 <div className="grid grid-cols-2 gap-3 mb-2">
                   <div className="bg-zinc-900 p-2.5 rounded-lg border border-zinc-800">
-                    <p className="text-[9px] text-zinc-500 uppercase">Total Time</p>
-                    <p className="text-sm font-bold text-white mt-0.5">{formatDuration(optimizedData.total_duration_seconds)}</p>
+                    <p className="text-[9px] text-zinc-550 uppercase">Total Time</p>
+                    <p className="text-sm font-bold text-white mt-0.5">{formatDuration(optimizedData[activeRouteTab].total_duration_seconds)}</p>
                   </div>
                   <div className="bg-zinc-900 p-2.5 rounded-lg border border-zinc-800">
                     <p className="text-[9px] text-zinc-550 uppercase">Total Distance</p>
-                    <p className="text-sm font-bold text-white mt-0.5">{formatDistance(optimizedData.total_distance_meters)}</p>
+                    <p className="text-sm font-bold text-white mt-0.5">{formatDistance(optimizedData[activeRouteTab].total_distance_meters)}</p>
                   </div>
                 </div>
               </div>
